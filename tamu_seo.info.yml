@@ -1,0 +1,7 @@
+name: 'TAMU SEO'
+type: module
+description: 'Keeps page-level child objects (Page, Leaf) out of search engines: noindex on their pages, left out of the Simple XML Sitemap.'
+package: 'TAMU Custom'
+core_version_requirement: ^10.3 || ^11
+dependencies:
+  - drupal:node

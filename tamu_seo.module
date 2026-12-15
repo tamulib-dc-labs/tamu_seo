@@ -1,0 +1,108 @@
+<?php
+
+/**
+ * @file
+ * TAMU SEO module hooks.
+ *
+ * A multi-page item (yearbook, football program, Primeros Libros) is one
+ * parent object plus one child object per page, each with a nearly empty
+ * page titled "Page N of …". To a search engine those are hundreds of thin,
+ * near-duplicate URLs competing with the parent. This module:
+ *
+ * - adds <meta name="robots" content="noindex, follow"> to their pages, so
+ *   search engines drop them but still follow their links to the parent;
+ * - leaves them out of the Simple XML Sitemap.
+ *
+ * Both use tamu_seo_is_page_level_object(), so they can't disagree.
+ * Our own Solr search is not affected.
+ */
+
+use Drupal\Core\Entity\ContentEntityInterface;
+use Drupal\node\NodeInterface;
+use Drupal\simple_sitemap\Exception\SkipElementException;
+
+/**
+ * ADO types that are one page of a larger object, in lower case.
+ *
+ * The same types /search and /advanced-search leave out of their results
+ * (digital_object_type != Page, != Leaf).
+ */
+const TAMU_SEO_PAGE_LEVEL_TYPES = ['page', 'leaf'];
+
+/**
+ * Implements hook_page_attachments().
+ *
+ * The canonical link is left alone (each page points at itself). Pointing it
+ * at the parent while also saying noindex gives search engines two signals
+ * that contradict each other, and one page is not a copy of the whole item.
+ */
+function tamu_seo_page_attachments(array &$attachments) {
+  $route_match = \Drupal::routeMatch();
+  if ($route_match->getRouteName() !== 'entity.node.canonical') {
+    return;
+  }
+  $node = $route_match->getParameter('node');
+  if (!$node instanceof NodeInterface) {
+    return;
+  }
+
+  // Rebuild the cached page if the object's type changes.
+  $attachments['#cache']['tags'] = array_merge(
+    $attachments['#cache']['tags'] ?? [],
+    $node->getCacheTags()
+  );
+
+  if (!tamu_seo_is_page_level_object($node)) {
+    return;
+  }
+
+  $attachments['#attached']['html_head'][] = [
+    [
+      '#tag' => 'meta',
+      '#attributes' => [
+        'name' => 'robots',
+        'content' => 'noindex, follow',
+      ],
+    ],
+    'tamu_seo_robots_noindex',
+  ];
+}
+
+/**
+ * Implements hook_simple_sitemap_entity_process().
+ *
+ * Needs Simple XML Sitemap 4.2.3 or later, the first release with this hook.
+ * Takes effect the next time the sitemap is generated.
+ */
+function tamu_seo_simple_sitemap_entity_process(ContentEntityInterface $entity): void {
+  if ($entity instanceof NodeInterface && tamu_seo_is_page_level_object($entity)) {
+    throw new SkipElementException();
+  }
+}
+
+/**
+ * Whether a node is a page-level ADO: its JSON "type" is Page or Leaf.
+ *
+ * Reads every Strawberry Field on the node rather than assuming the field's
+ * machine name (field_descriptive_metadata on the digital_object bundle).
+ */
+function tamu_seo_is_page_level_object(NodeInterface $node): bool {
+  foreach ($node->getFieldDefinitions() as $field_name => $definition) {
+    if ($definition->getType() !== 'strawberryfield_field') {
+      continue;
+    }
+    foreach ($node->get($field_name) as $item) {
+      // Strawberry Field keeps the decoded JSON; fall back to decoding it.
+      $data = method_exists($item, 'provideDecoded')
+        ? $item->provideDecoded(TRUE)
+        : json_decode((string) $item->value, TRUE);
+      $types = is_array($data) ? (array) ($data['type'] ?? []) : [];
+      foreach ($types as $type) {
+        if (is_string($type) && in_array(strtolower(trim($type)), TAMU_SEO_PAGE_LEVEL_TYPES, TRUE)) {
+          return TRUE;
+        }
+      }
+    }
+  }
+  return FALSE;
+}
