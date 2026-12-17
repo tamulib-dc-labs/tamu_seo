@@ -15,6 +15,9 @@
  *
  * Both use tamu_seo_is_page_level_object(), so they can't disagree.
  * Our own Solr search is not affected.
+ *
+ * It also gives every page a <meta name="description">: an object's own
+ * JSON "description" where it has one, the site-wide default otherwise.
  */
 
 use Drupal\Core\Entity\ContentEntityInterface;
@@ -30,6 +33,16 @@ use Drupal\simple_sitemap\Exception\SkipElementException;
 const TAMU_SEO_PAGE_LEVEL_TYPES = ['page', 'leaf'];
 
 /**
+ * Description for pages without one of their own (home, search, browse…).
+ */
+const TAMU_SEO_DEFAULT_DESCRIPTION = 'Explore Digital Collections from Texas A&M University Libraries: search and browse digitized books, yearbooks, photographs, maps and archival materials.';
+
+/**
+ * Longest description we print; search engines cut snippets near 160.
+ */
+const TAMU_SEO_DESCRIPTION_MAX_LENGTH = 160;
+
+/**
  * Implements hook_page_attachments().
  *
  * The canonical link is left alone (each page points at itself). Pointing it
@@ -38,21 +51,35 @@ const TAMU_SEO_PAGE_LEVEL_TYPES = ['page', 'leaf'];
  */
 function tamu_seo_page_attachments(array &$attachments) {
   $route_match = \Drupal::routeMatch();
-  if ($route_match->getRouteName() !== 'entity.node.canonical') {
-    return;
-  }
-  $node = $route_match->getParameter('node');
+  $node = $route_match->getRouteName() === 'entity.node.canonical'
+    ? $route_match->getParameter('node')
+    : NULL;
   if (!$node instanceof NodeInterface) {
-    return;
+    $node = NULL;
   }
 
-  // Rebuild the cached page if the object's type changes.
-  $attachments['#cache']['tags'] = array_merge(
-    $attachments['#cache']['tags'] ?? [],
-    $node->getCacheTags()
-  );
+  if ($node) {
+    // Rebuild the cached page if the object's type or description changes.
+    $attachments['#cache']['tags'] = array_merge(
+      $attachments['#cache']['tags'] ?? [],
+      $node->getCacheTags()
+    );
+  }
 
-  if (!tamu_seo_is_page_level_object($node)) {
+  $description = ($node ? tamu_seo_node_description($node) : NULL)
+    ?? TAMU_SEO_DEFAULT_DESCRIPTION;
+  $attachments['#attached']['html_head'][] = [
+    [
+      '#tag' => 'meta',
+      '#attributes' => [
+        'name' => 'description',
+        'content' => $description,
+      ],
+    ],
+    'tamu_seo_description',
+  ];
+
+  if (!$node || !tamu_seo_is_page_level_object($node)) {
     return;
   }
 
@@ -87,6 +114,55 @@ function tamu_seo_simple_sitemap_entity_process(ContentEntityInterface $entity):
  * machine name (field_descriptive_metadata on the digital_object bundle).
  */
 function tamu_seo_is_page_level_object(NodeInterface $node): bool {
+  foreach (tamu_seo_strawberry_data($node) as $data) {
+    foreach ((array) ($data['type'] ?? []) as $type) {
+      if (is_string($type) && in_array(strtolower(trim($type)), TAMU_SEO_PAGE_LEVEL_TYPES, TRUE)) {
+        return TRUE;
+      }
+    }
+  }
+  return FALSE;
+}
+
+/**
+ * The node's own description for <meta name="description">, or NULL.
+ *
+ * Takes the first non-empty JSON "description" (a string or a list of
+ * strings), strips markup, collapses whitespace and cuts it at a word
+ * boundary to TAMU_SEO_DESCRIPTION_MAX_LENGTH characters.
+ */
+function tamu_seo_node_description(NodeInterface $node): ?string {
+  foreach (tamu_seo_strawberry_data($node) as $data) {
+    foreach ((array) ($data['description'] ?? []) as $value) {
+      if (!is_string($value)) {
+        continue;
+      }
+      $text = html_entity_decode(strip_tags($value), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+      $text = trim(preg_replace('/\s+/u', ' ', $text));
+      if ($text === '') {
+        continue;
+      }
+      if (mb_strlen($text) > TAMU_SEO_DESCRIPTION_MAX_LENGTH) {
+        $text = mb_substr($text, 0, TAMU_SEO_DESCRIPTION_MAX_LENGTH - 1);
+        $text = preg_replace('/\s+\S*$/u', '', $text) . '…';
+      }
+      return $text;
+    }
+  }
+  return NULL;
+}
+
+/**
+ * The decoded JSON of every Strawberry Field item on a node.
+ *
+ * Reads every Strawberry Field rather than assuming the field's machine name
+ * (field_descriptive_metadata on the digital_object bundle).
+ *
+ * @return array[]
+ *   One decoded array per field item; items that don't decode are skipped.
+ */
+function tamu_seo_strawberry_data(NodeInterface $node): array {
+  $all = [];
   foreach ($node->getFieldDefinitions() as $field_name => $definition) {
     if ($definition->getType() !== 'strawberryfield_field') {
       continue;
@@ -96,13 +172,10 @@ function tamu_seo_is_page_level_object(NodeInterface $node): bool {
       $data = method_exists($item, 'provideDecoded')
         ? $item->provideDecoded(TRUE)
         : json_decode((string) $item->value, TRUE);
-      $types = is_array($data) ? (array) ($data['type'] ?? []) : [];
-      foreach ($types as $type) {
-        if (is_string($type) && in_array(strtolower(trim($type)), TAMU_SEO_PAGE_LEVEL_TYPES, TRUE)) {
-          return TRUE;
-        }
+      if (is_array($data)) {
+        $all[] = $data;
       }
     }
   }
-  return FALSE;
+  return $all;
 }

@@ -16,6 +16,11 @@ module:
 
 Parent objects are not changed, and the pages stay findable in the site's own Solr search.
 
+Every page also gets a `<meta name="description">` (WCAG 1.3.1 / SEO scan finding "description
+missing"). An object's page uses the object's own JSON `description`, with markup stripped and the text
+cut to 160 characters at a word boundary. Every other page, and any object without a description, uses
+`TAMU_SEO_DEFAULT_DESCRIPTION`.
+
 The canonical link is left pointing at the page itself. Pointing it at the parent while also saying
 `noindex` gives search engines two signals that contradict each other.
 
@@ -48,6 +53,9 @@ curl -s https://example.org/do/<page-uuid> | grep -i 'name="robots"'
 
 # Its parent: expect nothing
 curl -s https://example.org/do/<parent-uuid> | grep -i 'name="robots"'
+
+# Any page: expect exactly one description tag
+curl -s https://example.org/ | grep -ic 'name="description"'
 ```
 
 After deploying, Google Search Console's "Excluded by 'noindex' tag" count should rise over the next
