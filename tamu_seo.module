@@ -15,6 +15,10 @@
  *
  * Both use tamu_seo_is_page_level_object(), so they can't disagree.
  * Our own Solr search is not affected.
+ *
+ * It also gives every page a default <meta name="description">, which the
+ * theme replaces on object and collection pages (see
+ * tamu_seo_page_attachments()).
  */
 
 use Drupal\Core\Entity\ContentEntityInterface;
@@ -30,6 +34,11 @@ use Drupal\simple_sitemap\Exception\SkipElementException;
 const TAMU_SEO_PAGE_LEVEL_TYPES = ['page', 'leaf'];
 
 /**
+ * The meta description of pages that have none of their own.
+ */
+const TAMU_SEO_DEFAULT_DESCRIPTION = 'Explore Digital Collections from Texas A&M University Libraries: search and browse digitized books, yearbooks, photographs, maps and archival materials.';
+
+/**
  * Implements hook_page_attachments().
  *
  * The canonical link is left alone (each page points at itself). Pointing it
@@ -37,6 +46,22 @@ const TAMU_SEO_PAGE_LEVEL_TYPES = ['page', 'leaf'];
  * that contradict each other, and one page is not a copy of the whole item.
  */
 function tamu_seo_page_attachments(array &$attachments) {
+  // A default description for every page. On object and collection pages
+  // tamu_theme_page_attachments_alter() adds its own from the "Social Meta
+  // Tags" Metadata Display under the same key, tamu_meta_description; it runs
+  // after this hook and the later tag with a key wins, so a page never gets
+  // two. Keep the key in step with the theme.
+  $attachments['#attached']['html_head'][] = [
+    [
+      '#tag' => 'meta',
+      '#attributes' => [
+        'name' => 'description',
+        'content' => TAMU_SEO_DEFAULT_DESCRIPTION,
+      ],
+    ],
+    'tamu_meta_description',
+  ];
+
   $route_match = \Drupal::routeMatch();
   if ($route_match->getRouteName() !== 'entity.node.canonical') {
     return;
